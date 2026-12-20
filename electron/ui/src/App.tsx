@@ -1031,7 +1031,7 @@ function LiveSession(props: {
         <div className="insight-heading">Engines</div>
         <dl className="insight-list">
           <dt>Speech</dt><dd>Zipformer zh-en-vi · CPU int8</dd>
-          <dt>Translation</dt><dd>Hy-MT2 1.8B FP8{props.health ? ` · ${props.health.device.device.toUpperCase()}` : ""}</dd>
+          <dt>Translation</dt><dd>Hy-MT3 1.8B FP8{props.health ? ` · ${props.health.device.device.toUpperCase()}` : ""}</dd>
           <dt>Speakers</dt><dd>{props.health ? backendLabel(props.health.diarizer_status) : "volume"}</dd>
           <dt>Voices</dt><dd>{props.health?.tts?.langs.length ? `Piper · ${props.health.tts.langs.map((l) => l.toUpperCase()).join(" ")}` : "System voice"}</dd>
         </dl>
@@ -1272,7 +1272,7 @@ function TranslateView(props: {
   const mainLangs = ["en", "zh", "vi"];
   return <section className="secondary-view wide">
     <h1>Translate</h1>
-    <p>Same Hy-MT2 engine as the live session{termCount ? `, with ${termCount} glossary term${termCount === 1 ? "" : "s"} applied` : ""}. Press Return to translate, Shift-Return for a new line.</p>
+    <p>Same Hy-MT3 engine as the live session{termCount ? `, with ${termCount} glossary term${termCount === 1 ? "" : "s"} applied` : ""}. Press Return to translate, Shift-Return for a new line.</p>
     <div className="gt-bar">
       <div className="gt-tabs">
         {[["auto", "Detect language"], ...mainLangs.map((c) => [c, DISPLAY_LANGS.find((l) => l.code === c)?.label ?? c])].map(([code, label]) => (
@@ -1524,7 +1524,7 @@ function OcrView(props: {
   return <section className="secondary-view wide ocr-scope">
     <header className="ocr-head">
       <h1>Document OCR</h1>
-      <p>Images and PDFs, Vietnamese · English · Chinese. OCR mode switches speaker diarization off and frees its VRAM; optionally runs every block through Hy-MT2{Object.keys(props.terms).length ? " with your glossary applied" : ""}.</p>
+      <p>Images and PDFs, Vietnamese · English · Chinese. OCR mode switches speaker diarization off and frees its VRAM; optionally runs every block through Hy-MT3{Object.keys(props.terms).length ? " with your glossary applied" : ""}.</p>
       <p className={`ocr-vi ${props.vietOcr ? "ok" : ""}`}>
         {props.vietOcr === undefined ? "Checking Vietnamese reader…"
           : props.vietOcr ? <>Vietnamese reader: <b>VietOCR</b> — diacritics kept, with regions</>

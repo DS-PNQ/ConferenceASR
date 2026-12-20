@@ -1,5 +1,7 @@
 """Streaming verification with REAL engines (weights must be cached).
 
+Usage: python -m scripts.streaming_smoke <recording.wav>
+
 Feeds the sample recording in 0.5 s frames through StreamingSession and
 asserts: live partials arrive, segments finalize on pauses (no fixed-window
 cuts), every utterance has text + translations, stop() flushes the tail.
@@ -22,7 +24,9 @@ def main():
     ctx["asr"].ensure_loaded(demo_ok=False)
     ctx["mt"].ensure_loaded(demo_ok=False)
 
-    d, sr = sf.read("C:/Users/Asus/AppData/Local/Temp/opencode/asr_en.wav", dtype="float32")
+    import sys  # argv[1]: a speech recording with pauses (wav/flac)
+    d, sr = sf.read(sys.argv[1], dtype="float32", always_2d=False)
+    d = d.mean(-1) if d.ndim > 1 else d
     d, sr = _to_16k(np.asarray(d, np.float32), sr)
 
     q: queue.Queue = queue.Queue()
@@ -43,6 +47,10 @@ def main():
         (partials if kind == "partial" else utterances).append(payload) \
             if kind in ("partial", "utterance") else None
 
+    # MT is async: a row arrives pending, then again (same id) with its translations
+    utterances = list({u["id"]: u for u in utterances}.values())
+    for u in utterances:
+        print(f"  [{u.get('src_lang')}] {u['text']}  ->  {u['translations']}")
     print(f"partials: {len(partials)}, utterances: {len(utterances)}, tail flushed: {n_tail}")
     assert len(partials) >= 1, "no live partials emitted"
     assert len(utterances) >= 1, "nothing finalized"

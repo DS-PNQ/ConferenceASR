@@ -10,13 +10,14 @@ soundfile>=0.12
 #   pip install torch --index-url https://download.pytorch.org/whl/cu126
 # CPU-only fallback works too (slower): pip install torch --index-url https://download.pytorch.org/whl/cpu
 torch>=2.3
-transformers>=4.44
+transformers>=4.57,<4.58   # 5.x breaks the FP8 compiled decode (StaticCache API) -> bf16/fp16 MT crash
 accelerate>=0.33
 safetensors>=0.4
-huggingface_hub>=0.23
+huggingface_hub>=0.34,<1  # transformers 4.57 needs <1
+datasets<5                # 5.x (pulled by NeMo) needs huggingface_hub>=1.31
 
 # ASR: local Zipformer zh-en-vi ONNX via sherpa-onnx (CPU int8, ~15x realtime)
-sherpa-onnx>=1.11
+sherpa-onnx>=1.11,<2  # 2.x dropped espeak-ng: Piper en/vi voices (Listen) stop speaking
 
 # GPU finals: drive the same ONNX files with ORT CUDA directly
 # (app/cuda_zipformer.py, byte-identical protocol, ~9x realtime steady).
@@ -49,9 +50,6 @@ optimum-quanto>=0.2
 # pyannote weights are license-gated: accept once at https://hf.co/pyannote/embedding.
 pyannote.audio>=4.0
 nemo_toolkit[asr]>=3.0
-
-# Fast language ID (vi/en/zh, ms-level) to skip same-language MT calls.
-lingua-language-detector>=2.0
 
 # Spectral-gate denoise (denoise_mode: gate, the default) — missing = pass-through.
 scipy>=1.10

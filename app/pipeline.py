@@ -11,6 +11,7 @@ import numpy as np
 from .audio_io import chunk_stream
 from .diarizer import rms_dbfs
 from .langid import detect as detect_lang
+from .itn import keep_emails, mt_form, written_form
 
 log = logging.getLogger("conf.pipe")
 
@@ -96,7 +97,7 @@ class ConferencePipeline:
             return {"type": "error", "error": str(e), "speaker": dia["speaker"]}
         if not (text or "").strip():
             return {"type": "empty", "speaker": dia["speaker"], "rms_db": dia["rms_db"]}
-        text = self.asr.correct(text, terms)
+        text = written_form(self.asr.correct(text, terms))  # ITN, as the live path
         detected = norm_lang_code(lang_name)
         targets = targets or list(self.cfg.get("default_targets", ["en", "zh"]))
         # Skip MT where the target IS the detected source (a copy, not a
@@ -121,8 +122,9 @@ class ConferencePipeline:
                 translations[tgt] = text
                 continue
             try:
-                translations[tgt] = self.mt.translate(text, tgt=tgt, src=src,
-                                                      context=context, terms=terms)
+                mt_in = mt_form(text, src, context[-1] if context else "")
+                translations[tgt] = keep_emails(text, self.mt.translate(mt_in, tgt=tgt, src=src,
+                                                                        context=context, terms=terms))
             except Exception as e:
                 translations[tgt] = f"[MT error: {e}]"
         entry = {

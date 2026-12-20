@@ -27,6 +27,15 @@ def load_cfg() -> dict:
         return yaml.safe_load(f) or {}
 
 
+def make_asr_engine(cfg: dict):
+    """asr_engine: cohere (Cohere Transcribe 2.0, GPU sidecar) | zipformer (sherpa-onnx, CPU)."""
+    if str(os.getenv("ASR_ENGINE", cfg.get("asr_engine", "zipformer"))).lower() == "cohere":
+        from app.cohere_engine import CohereEngine
+
+        return CohereEngine(cfg)
+    return ZipformerEngine(cfg)
+
+
 def make_mt_engine(cfg: dict, device: str, mt_dtype):
     """Local .onnx dir -> OnnxMTEngine, else HF transformers engine."""
     import os
@@ -46,7 +55,7 @@ def build_app() -> dict:
     device = resolve_device(os.getenv("DEVICE", cfg.get("device", "auto")))
     mt_dtype = resolve_dtype(device, os.getenv("MT_DTYPE", cfg.get("mt_dtype", "auto")))
 
-    asr = ZipformerEngine(cfg)
+    asr = make_asr_engine(cfg)
     mt = make_mt_engine(cfg, device, mt_dtype)
     diarizer = make_diarizer(cfg)
     enhancer = DeepFilterNetEnhancer(cfg)

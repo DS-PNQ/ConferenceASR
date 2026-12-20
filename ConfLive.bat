@@ -1,11 +1,10 @@
 @echo off
 rem ConfLive one-click: first run installs everything + downloads models, later runs just launch.
-rem Needs: Windows, Python 3.11 (3.12 works but without DeepFilterNet denoise), Node.js 18+, internet on first run.
+rem Needs: Windows, Python 3.11 (3.12 works but without DeepFilterNet denoise), internet on first run,
+rem and either a built gpui-ui\target\release\conflive.exe or Rust (cargo) to build it.
 setlocal
 cd /d "%~dp0"
 set "PY=.venv\Scripts\python.exe"
-
-where node >nul 2>nul || (echo [!] Node.js not found. Install the LTS from https://nodejs.org then run this again. & pause & exit /b 1)
 
 if not exist "%PY%" (
   echo [1/4] Creating Python venv...
@@ -34,23 +33,27 @@ if not exist "..\diardeps\transformers" (
 )
 
 if not exist "models\.downloaded" (
-  echo [3/4] Downloading models ^(ASR, Hy-MT2, DeepFilterNet, Nemotron diarizer, Titanet^)...
+  echo [3/4] Downloading models ^(ASR, Hy-MT3, DeepFilterNet, Nemotron diarizer, Titanet^)...
   "%PY%" scripts\download_models.py || goto :fail
   echo ok> "models\.downloaded"
 )
 
-rem Listen-button voices (vi/en/zh, ~58 MB, CPU only); without them the OS voice is used
-if not exist "models\tts\zh" (
+rem Listen-button voices: OnSpeak47 Piper pack rev6 (vi/en/zh, 199 MB, CPU only)
+if not exist "models\tts\piper_zh" (
   "%PY%" scripts\get_tts.py || echo [!] TTS voices download failed - Listen buttons fall back to the system voice.
 )
 
-echo [4/4] Building and launching the app...
-pushd electron
-if not exist node_modules call npm install || goto :fail
-if not exist ui\node_modules call npm --prefix ui install || goto :fail
-call npm run build || goto :fail
-call npx electron .
-popd
+echo [4/4] Launching the app...
+set "APP=gpui-ui\target\release\conflive.exe"
+if not exist "%APP%" (
+  where cargo >nul 2>nul || (echo [!] %APP% missing and Rust not found. Install Rust ^(https://rustup.rs^) or copy a built conflive.exe there. & pause & exit /b 1)
+  rem precompiled DirectX shaders: no Windows SDK (fxc.exe) needed
+  set "GPUI_SHADERS_DIR=%~dp0gpui-ui\shaders"
+  pushd gpui-ui
+  cargo build --release || (popd & goto :fail)
+  popd
+)
+start "" "%APP%"
 exit /b 0
 
 :fail

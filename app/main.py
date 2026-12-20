@@ -23,13 +23,12 @@ from .audio_io import chunk_stream, decode_b64_pcm16, decode_bytes
 from .device import device_report, resolve_device, resolve_dtype
 from .diarizer import make_diarizer
 from .enhancer import DeepFilterNetEnhancer
-from .engines import make_mt_engine
+from .engines import make_asr_engine, make_mt_engine
 from .ocr_engine import BlockOCR, PaddleOCRVLEngine
 from .pipeline import ConferencePipeline
 from .streaming import StreamingSession
 from .tts_engine import PiperTTS
 from .vad import SileroVAD
-from .zipformer_engine import ZipformerEngine
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s: %(message)s")
 log = logging.getLogger("conf.server")
@@ -47,7 +46,7 @@ CFG = load_cfg()
 DEVICE = resolve_device(os.getenv("DEVICE", CFG.get("device", "auto")))
 MT_DTYPE = resolve_dtype(DEVICE, os.getenv("MT_DTYPE", CFG.get("mt_dtype", "auto")))
 
-asr = ZipformerEngine(CFG)
+asr = make_asr_engine(CFG)
 mt = make_mt_engine(CFG, DEVICE, MT_DTYPE)
 diarizer = make_diarizer(CFG)
 enhancer = DeepFilterNetEnhancer(CFG)
@@ -458,7 +457,9 @@ async def ocr_docs(
         except Exception as e:
             return JSONResponse({"ok": False, "error": f"ocr load failed: {e}"},
                                 status_code=500)
-    mt.ensure_loaded(demo_ok=True)
+    # off the loop: while warmup holds the MT load lock (a 2 GB download, 2026-12-05) an inline
+    # call froze every route, /api/health too, and the UI showed "no backend"
+    await asyncio.to_thread(mt.ensure_loaded, demo_ok=True)
     pages_out: list[dict] = []
     try:
         for f in files:
@@ -629,10 +630,25 @@ async def _ws_stream_msg(ws: WebSocket, data: dict, holder: dict):
         holder["q"].put(("stream_stopped", {"finalized": n}))
 
 
+def _coalesce_audio(data: dict, inbox: asyncio.Queue) -> dict:
+    """Audio frames that queued up while feed() was busy go in as ONE feed: one ASR
+    decode for the lot, so processing never falls behind the mic. MEASURED (Cohere +
+    Hy-MT on one GPU, 42 s of non-stop speech): per-frame feeds ran 1-4 s each and ASR
+    events kept arriving 30 s after the mic went off."""
+    q = inbox._queue  # ponytail: asyncio.Queue has no peek; its deque is stable across versions
+    if data.get("type") != "stream_audio" or not q or q[0].get("type") != "stream_audio":
+        return data
+    parts = [base64.b64decode(data.get("audio_b64", ""))]
+    while q and q[0].get("type") == "stream_audio" and q[0].get("sr", 16000) == data.get("sr", 16000):
+        parts.append(base64.b64decode(inbox.get_nowait().get("audio_b64", "")))
+    return {**data, "audio_b64": base64.b64encode(b"".join(parts)).decode()}
+
+
 async def _stream_worker(ws: WebSocket, inbox: asyncio.Queue, holder: dict):
     """Run stream_* messages in arrival order, off the socket read loop."""
     while True:
         data = await inbox.get()
+        data = _coalesce_audio(data, inbox)
         try:
             await _ws_stream_msg(ws, data, holder)
         except Exception as e:

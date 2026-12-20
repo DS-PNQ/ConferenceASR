@@ -4,9 +4,22 @@ asr_dtype: auto         # auto | bfloat16 | float16 | float32
 mt_dtype: auto
 cuda_fallback_on_oom: true
 
-# ---- ASR: local Zipformer zh-en-vi ONNX (sherpa-onnx, CPU) ----
+# ---- ASR engine: cohere | zipformer (or set ASR_ENGINE) ----
+asr_engine: cohere
+# Cohere Transcribe 2.0 nano (cohere_asr_v2, vi/en/zh, punctuated), GPU, in app/cohere_sidecar.py.
+# Needs transformers >= 5.27, which the backend venv can't have (4.57 for Hy-MT): asr_cohere_python
+# is a venv that has it (empty = backend python). MEASURED RTX 4060: 150-330 ms per decode of 3-7 s,
+# load ~10 s. Live = re-decode of the open segment every partial_s; final = one full decode.
+asr_cohere_model: D:/qwenasr/cohere/real_zip/cohere-transcribe-2.0-nano-cs   # else models/cohere-transcribe-2.0-nano-cs
+asr_cohere_python: D:/qwenasr/cohere/venv/Scripts/python.exe
+asr_cohere_dtype: bfloat16
+asr_cohere_mode: verbatim
+asr_cohere_partial_s: 0.8          # min new audio between partial re-decodes
+asr_cohere_first_partial_s: 1.5    # no partial before this much audio (language ID guesses below it)
+
+# ---- ASR: local Zipformer zh-en-vi ONNX (sherpa-onnx, CPU), asr_engine: zipformer ----
 # Folder holds encoder/decoder/joiner .onnx (fp32 + int8) + tokens.txt.
-asr_model: D:/CONFERENCE ASR/zipformer zh-en-vi onnx phaseB 2e    # or set ASR_MODEL
+asr_model: D:/CONFERENCE ASR/zipformer-streaming-zh-en-vi-v4/onnx    # v4 (hf lmcu000/zipformer-streaming-zh-en-vi-v4), 0.8 s chunk; or set ASR_MODEL
 asr_provider: cpu      # sherpa-onnx wheels are CPU-only; cuda if you build with GPU
 asr_quant: auto        # auto | int8 | fp32  (auto = int8 on cpu, fp32 on cuda). MEASURED i7-13620H, 342 s
                        # real audio (zh news + en ad): int8 RTF 0.058 / 385 MB peak, fp32 0.091 / 531 MB;
@@ -20,10 +33,10 @@ asr_hotwords_score: 3.0    # bias recognition toward Glossary terms (both sides 
                            # MEASURED 2026-10-13, real audio (311 s zh news, 31 s en ad), terms 教皇/Porsche/
                            # Macan/马克龙/梅拉尼亚: 1.5 -> 教皇 4/7, MACAN 2/3; 3.0 -> 教皇 5/7, MACAN 3/3, no
                            # other word changed vs 1.5; 4.0 = 3.0. Raised to 3.0 (TTS-only damage above is older)
-asr_glossary_cutoff: 0.75  # finals: an out-of-lexicon word this close (difflib) to a Glossary word becomes it
+asr_glossary_cutoff: 0.75  # partials + finals: an out-of-lexicon word this close (difflib) to a Glossary word becomes it
                            # (MACON -> MACAN). Lower = more snaps, more wrong ones
-asr_lexicon: models/lexicon/words.txt   # scripts/get_lexicon.py (Tatoeba en+vi word counts). Final
-                           # transcripts only: an out-of-lexicon en/vi word (>= 4 letters) snaps to the most
+asr_lexicon: models/lexicon/words.txt   # scripts/get_lexicon.py (Tatoeba en+vi word counts). Live
+                           # partials (not the growing last word) + finals: an out-of-lexicon en/vi word (>= 4 letters) snaps to the most
                            # frequent close lexicon word; Glossary words are never touched. Missing file = off
 asr_lexicon_cutoff: 0.85   # difflib similarity a snap needs. Lower = fixes more mishearings, but also
                            # "corrects" names/jargon missing from Tatoeba (add those to the Glossary)
@@ -35,13 +48,13 @@ asr_ort_threads: 2         # final re-decode pool. MEASURED under live MT load: 
 asr_ort_provider: cpu      # cpu (verified: 15 s audio in ~1 s) | cuda (this
                            # int8 export crashes mid-inference on CUDA EP)
 
-# ---- Translation (Tencent Hy-MT2: https://huggingface.co/collections/tencent/hy-mt2) ----
-mt_model: tencent/Hy-MT2-1.8B-FP8  # compressed-tensors FP8 on CUDA. NOTE: the local
+# ---- Translation (Tencent Hy-MT3 1.8B: same architecture + tokenizer as Hy-MT2, FLORES COMET bf16 88.16 vs 88.14) ----
+mt_model: tencent/Hy-MT3-1.8B-FP8  # (was Hy-MT2-1.8B-FP8; set it back to A/B) compressed-tensors FP8 on CUDA. NOTE: the local
                            # D:/DENSEV2 - reading/HY-MT INT8 ONNX export is prompt-length
                            # broken (fails past a few dozen tokens) and falls to CPU EP
                            # under VRAM contention — re-export with dynamic axes before use.
                            # any HF id here selects the transformers engine instead
-mt_tokenizer: tencent/Hy-MT2-1.8B-FP8  # template+vocab source (local dir has none)
+mt_tokenizer: tencent/Hy-MT3-1.8B-FP8  # template+vocab source (local dir has none)
 mt_onnx_provider: cpu          # MEASURED: this int8 export crashes mid-inference
                                # on CUDA EP (garbage Expand dims); CPU verified clean.
                                # Set cuda to retry after an ORT/CUDA toolchain upgrade.
@@ -71,7 +84,7 @@ mt_history_chars: 400      # …prefill short; history is context-only anyway)
 mt_max_backlog: 4          # queued finals before shedding: >=4 display lang only,
                            # >=8 skip MT (keeps hour-long sessions live, not 30 min late)
 mt_temperature: 0.3
-supported_langs: [vi, en, zh]    # app focus languages
+supported_langs: [vi, en, zh, ko, ja]    # app languages (ko/ja: Cohere ASR + Hy-MT3; no Listen voice)
 default_targets: [en, zh]        # checked by default in UI
 
 # ---- Document OCR (PaddleOCR-VL: https://huggingface.co/PaddlePaddle/PaddleOCR-VL) ----
@@ -86,12 +99,13 @@ vi_ocr_model: models/vietocr-s2s  # optional VietOCR seq2seq fp16 ONNX (44.7 MB,
                              # ~0.1 s/line; fp32 (89 MB) gave identical text. Missing dir = PP-OCR/VLM as before
 translate_chunk_chars: 240   # Translate tab + OCR: chunk cost (CJK x3) so each MT call fits mt_max_new_tokens
 
-# ---- Speaker buttons: offline TTS (sherpa-onnx Piper VITS int8, CPU only = 0 VRAM) ----
-tts_dir: models/tts          # <lang>/ voice folders from scripts/get_tts.py: vi vais1000, en ljspeech,
-                             # zh chaowen (medium int8, 14-22 MB). Missing language = UI uses the OS voice.
-                             # MEASURED i7-13620H, 2 threads: load 1.2-1.8 s, +99-142 MB RAM per voice,
-                             # RTF 0.15-0.17; all three read back through the Zipformer ASR near-verbatim
-tts_threads: 2               # CPU threads per synth (live ASR keeps its own 4)
+# ---- Speaker buttons: offline TTS (sherpa-onnx Piper VITS fp32, CPU only = 0 VRAM) ----
+tts_dir: models/tts          # OnSpeak47 Piper pack rev6 from scripts/get_tts.py: piper/espeak-ng-data +
+                             # piper_vi (duyoryx3175, speed 0.832 then +1 semitone), piper_en (libritts_r),
+                             # piper_zh (chaowen). Missing language = UI uses the OS voice.
+                             # MEASURED 2026-12-19 i7-13620H, 2 threads, first call incl. load: vi 1.35 s for
+                             # 3.5 s audio, en 0.8 / 2.3 s, zh 1.17 / 5.3 s; en + zh read back verbatim
+tts_threads: 2               # CPU threads per synth (OnSpeak47 uses 4 on the phone; here live ASR runs alongside)
 tts_idle_unload: 120         # s without a speak request -> voices dropped (RAM back)
 
 # ---- Voice activity (Silero VAD: https://github.com/snakers4/silero-vad) ----

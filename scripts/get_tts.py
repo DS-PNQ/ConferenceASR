@@ -1,37 +1,38 @@
-"""Speaker-button voices: one small int8 Piper voice per language (sherpa-onnx format).
+"""Listen-button voices: the OnSpeak47 Piper pack (rev6), same files the phone app downloads.
 
-  python scripts/get_tts.py          # -> models/tts/{vi,en,zh}  (config.yaml › tts_dir)
+  python scripts/get_tts.py [piper_tts_rev6.zip]   # -> models/tts/{piper,piper_vi,piper_en,piper_zh}
 
-Picked as the lightest that still read back cleanly through our own Zipformer ASR
-(checkpoints/WORKLOG.md has the comparison). ~58 MB download in total, CPU only.
+vi NGHI-TTS duyoryx3175, en libritts_r-medium, zh chaowen-medium (fp32, sherpa-onnx VITS) + the shared
+espeak-ng-data. 199 MB, SHA-256 checked. A local copy of the zip skips the download.
+Licences: the vi/en voices are fine-tuned lineages; check them before any commercial use.
 """
-import shutil
-import tarfile
+import hashlib
+import sys
 import tempfile
 import urllib.request
+import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 DST = ROOT / "models" / "tts"
-URL = "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/{}.tar.bz2"
-VOICES = {
-    "vi": "vits-piper-vi_VN-vais1000-medium-int8",  # 21.6 MB, CC BY 4.0
-    "en": "vits-piper-en_US-ljspeech-medium-int8",  # 21.1 MB, public domain (lessac reads as
-                                                    # well but its licence is research-only)
-    "zh": "vits-piper-zh_CN-chaowen-medium-int8",   # 14.0 MB, CC0
-}
+URL = "https://github.com/DS-PNQ/OnSpeak47-npu-models/releases/download/tts-piper-rev6/piper_tts_rev6.zip"
+SHA = "41b6015923527930714a433e1cb60b15926da1066c17d39b55472731042f3371"
 
-for lang, name in VOICES.items():
-    out = DST / lang
-    if any(out.glob("*.onnx")):
-        print(f"{lang}: already installed ({out})")
-        continue
-    with tempfile.TemporaryDirectory() as tmp:
-        arc = Path(tmp) / f"{name}.tar.bz2"
-        print(f"{lang}: downloading {name} ...")
-        urllib.request.urlretrieve(URL.format(name), arc)
-        with tarfile.open(arc) as t:
-            t.extractall(tmp, filter="data")
-        shutil.rmtree(out, ignore_errors=True)
-        shutil.move(str(Path(tmp) / name), out)
-    print(f"{lang}: ready ({sum(f.stat().st_size for f in out.rglob('*') if f.is_file()) / 1e6:.1f} MB)")
+if all(any((DST / f"piper_{l}").glob("*.onnx")) for l in ("vi", "en", "zh")):
+    sys.exit(print(f"already installed ({DST})"))
+with tempfile.TemporaryDirectory() as tmp:
+    zp = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(tmp) / "piper_tts_rev6.zip"
+    if not zp.is_file():
+        print("downloading", URL, "(199 MB) ...")
+        urllib.request.urlretrieve(URL, zp)
+    h = hashlib.sha256()
+    with open(zp, "rb") as f:
+        for b in iter(lambda: f.read(1 << 20), b""):
+            h.update(b)
+    if h.hexdigest() != SHA:
+        sys.exit(f"SHA-256 mismatch for {zp}")
+    with zipfile.ZipFile(zp) as z:
+        if any(n.startswith(("/", "\\")) or ".." in Path(n).parts for n in z.namelist()):
+            sys.exit("unsafe path in zip")
+        z.extractall(DST)
+print(f"ready: {DST} ({sum(f.stat().st_size for f in DST.rglob('piper*/**/*') if f.is_file()) / 1e6:.0f} MB)")

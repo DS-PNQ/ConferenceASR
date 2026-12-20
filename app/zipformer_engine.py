@@ -30,8 +30,8 @@ import numpy as np
 
 log = logging.getLogger("conf.asr")
 
-DEFAULT_DIR = "D:/CONFERENCE ASR/zipformer zh-en-vi onnx phaseB 2e"
-TAIL_SECONDS = 0.66  # zero-pad flushes the last chunk (model card: 32 frames + 7 look-ahead)
+DEFAULT_DIR = "D:/CONFERENCE ASR/zipformer-streaming-zh-en-vi-v4/onnx"
+TAIL_SECONDS = 1.0  # zero-pad flushes the last chunk: v4 encoder T=87 frames (80 + 7 look-ahead) = 0.87 s; 2e (T=39) used 0.66
 
 
 def model_file(d, part: str, int8: bool = False) -> str:
@@ -50,7 +50,7 @@ class ZipformerEngine:
         self.cfg = cfg
         self.model_dir = Path(os.getenv("ASR_MODEL", cfg.get("asr_model", DEFAULT_DIR)))
         if not self.model_dir.is_dir():  # other machines: scripts/download_models.py puts it here
-            self.model_dir = Path(__file__).resolve().parent.parent / "models" / "zipformer-2e"
+            self.model_dir = Path(__file__).resolve().parent.parent / "models" / "zipformer-v4" / "onnx"
         self.provider: str = str(cfg.get("asr_provider", "cpu")).lower()
         quant = str(cfg.get("asr_quant", "auto")).lower()
         # int8 encoder is ~2x smaller/faster on CPU; fp32 for CUDA builds
@@ -92,7 +92,7 @@ class ZipformerEngine:
         return dict(decoding_method="modified_beam_search", modeling_unit="cjkchar+bpe",
                     bpe_vocab=str(vocab), hotwords_score=self.hotwords_score)
 
-    def new_stream(self, terms: dict | None = None):
+    def new_stream(self, terms: dict | None = None, language: str | None = None):  # no language input
         """Recognizer stream biased toward both sides of the glossary {source: target}."""
         if not terms or self.hotwords_score <= 0:
             return self._rec.create_stream()
@@ -123,26 +123,30 @@ class ZipformerEngine:
         Glossary words are never touched; CJK, short and non-alphabetic words pass through.
         ponytail: per-word spelling only, no context (a real-word mishearing like
         "there"/"their" stays); an n-gram LM (sherpa-onnx lm=) is the upgrade.
+        Runs on every live partial too: words are cached, so a repeat costs a dict hit
+        (MEASURED 50k-word lexicon, 72-word partial: 14 ms uncached).
         """
-        keep = {w.lower(): w for kv in (terms or {}).items() for t in kv for w in t.split()}
+        keep = tuple(sorted({w.lower(): w for kv in (terms or {}).items()
+                             for t in kv for w in t.split()}.items()))
         if not (self.lexicon or keep) or not text:
             return text
-        gloss = [w for w in keep if len(w) >= 4]
-        out = []
-        for word in text.split():
-            k = word.lower()
-            bucket = self.lexicon.get(k[0], {})
-            if (len(k) >= 4 and k.isalpha() and k not in keep and k not in bucket  # real words stay
-                    and not any("\u3400" <= c <= "\u9fff" for c in k)):
-                g = difflib.get_close_matches(k, gloss, 1, self.gloss_cutoff)
-                hits = [] if g else difflib.get_close_matches(k, bucket, 3, self.lex_cutoff)
-                if g:
-                    word = g[0].upper() if word.isupper() else keep[g[0]]
-                elif hits:
-                    best = max(hits, key=bucket.get)
-                    word = best.upper() if word.isupper() else best
-            out.append(word)
-        return " ".join(out)
+        return " ".join(self._snap(w, keep) for w in text.split())
+
+    @functools.lru_cache(maxsize=8192)
+    def _snap(self, word: str, keep: tuple) -> str:
+        k = word.lower()
+        keep = dict(keep)
+        bucket = self.lexicon.get(k[0], {})
+        if (len(k) >= 4 and k.isalpha() and k not in keep and k not in bucket  # real words stay
+                and not any("\u3400" <= c <= "\u9fff" for c in k)):
+            g = difflib.get_close_matches(k, [w for w in keep if len(w) >= 4], 1, self.gloss_cutoff)
+            hits = [] if g else difflib.get_close_matches(k, bucket, 3, self.lex_cutoff)
+            if g:
+                return g[0].upper() if word.isupper() else keep[g[0]]
+            if hits:
+                best = max(hits, key=bucket.get)
+                return best.upper() if word.isupper() else best
+        return word
 
     def ensure_loaded(self, demo_ok: bool = True):
         if self._rec is not None:

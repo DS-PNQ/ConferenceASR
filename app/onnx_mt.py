@@ -27,7 +27,7 @@ from .mt_engine import HyMT2Engine
 
 log = logging.getLogger("conf.onnxmt")
 
-_FALLBACK_TOK = "tencent/Hy-MT2-1.8B-FP8"
+_FALLBACK_TOK = "tencent/Hy-MT3-1.8B-FP8"
 _EOS_FALLBACK = 120020
 _PAD_FALLBACK = 120002
 

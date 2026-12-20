@@ -94,11 +94,11 @@ def main():
             return {"text": f"ssbd({draft}) {text}"}
 
     s = StreamingSession(cfg, FakeASR(), SpyMT(), dia, enh, queue.Queue())
-    assert s._translate("ONE TWO", "vi", "en", ["hist"], None) == "[vi] one two"
-    assert s._translate("ONE TWO", "vi", "en", None, None, draft="d") == "ssbd(d) one two"
+    assert s._translate("ONE TWO", "vi", "en", ["hist"], None) == "[vi] One two"  # itn.mt_form: CAPS lowered, sentence start kept
+    assert s._translate("ONE TWO", "vi", "en", None, None, draft="d") == "ssbd(d) One two"
     s._drafts[7] = {"vi": "d1"}
     s._run_retr_job({"retr": "vi", "seg_id": 7, "stop": threading.Event(), "text": "ONE TWO THREE", "context": None, "terms": None})
-    assert s._drafts[7]["vi"] == "ssbd(d1) one two three", s._drafts
+    assert s._drafts[7]["vi"] == "ssbd(d1) One two three", s._drafts
     print("live SSBD routing OK")
 
     # kept-FP8 Linear == fp16 bake, and a failed compile re-bakes it to nn.Linear
@@ -150,6 +150,8 @@ def main():
     assert ZipformerEngine({}).correct("CONFERANCE") == "CONFERANCE"     # no lexicon = off
     assert ZipformerEngine({}).correct("THE MACON HAS", {"Macan": "Macan"}) == "THE MACAN HAS"  # Glossary snap
     assert z.correct("CONFERENCES", {"Conference": "x"}) == "CONFERENCES"  # lexicon word: no snap
+    z2 = ZipformerEngine({})  # word cache keys on the Glossary: an edit takes effect at once
+    assert z2.correct("THE MACON", {"Macan": "x"}) == "THE MACAN" and z2.correct("THE MACON", {"Macon": "x"}) == "THE MACON"
     print("ASR lexicon correction OK")
     print("SMOKE TEST PASSED")
 

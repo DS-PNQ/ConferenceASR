@@ -1,6 +1,6 @@
-"""Tencent Hy-MT2 translation engine (https://huggingface.co/collections/tencent/hy-mt2).
+"""Tencent Hy-MT translation engine (default Hy-MT3 1.8B FP8; Hy-MT2 ids load the same way).
 
-Default: tencent/Hy-MT2-1.8B — fits RTX 4060 8 GB in bf16.
+Default: tencent/Hy-MT3-1.8B-FP8 (2.0 GB) — fits RTX 4060 8 GB.
 CUDA + CPU fall-back with the same pattern as ASR: try requested device,
 retry CPU float32 on OOM, else clearly-labelled mock mode.
 
@@ -292,7 +292,7 @@ class HyMT2Engine:
         self.cfg = cfg
         self.device = device
         self.dtype = dtype
-        self.model_id: str = os.getenv("MT_MODEL", cfg.get("mt_model", "tencent/Hy-MT2-1.8B"))
+        self.model_id: str = os.getenv("MT_MODEL", cfg.get("mt_model", "tencent/Hy-MT3-1.8B-FP8"))
         # RLock: translate_targets_stream holds it across a fallback into
         # translate_stream (same thread) — a plain Lock would deadlock there.
         self._lock = threading.RLock()

@@ -1,20 +1,20 @@
 """Pre-download weights so first run has no network stall.
 
-ASR -> models/zipformer-2e (the engine falls back there when config's
+ASR -> models/zipformer-v4/onnx (the engine falls back there when config's
 asr_model dir doesn't exist on this machine). MT prefetch below.
 """
 import os
 from pathlib import Path
 
-MT = os.getenv("MT_MODEL", "tencent/Hy-MT2-1.8B-FP8")
-ASR_REPO = "lmcu000/sherpa-onnx-streaming-zipformer-zh-en-vi-2e"
-ASR_DIR = Path(__file__).resolve().parent.parent / "models" / "zipformer-2e"
+MT = os.getenv("MT_MODEL", "tencent/Hy-MT3-1.8B-FP8")
+ASR_REPO = "lmcu000/zipformer-streaming-zh-en-vi-v4"
+ASR_DIR = Path(__file__).resolve().parent.parent / "models" / "zipformer-v4"
 
 print(f"Downloading ASR: {ASR_REPO} -> {ASR_DIR}")
 try:
     from huggingface_hub import snapshot_download
 
-    snapshot_download(ASR_REPO, local_dir=ASR_DIR, allow_patterns=["*.onnx", "tokens.txt"])
+    snapshot_download(ASR_REPO, local_dir=ASR_DIR, allow_patterns=["onnx/*"])
 except Exception as e:
     print("ASR download FAILED (app falls back to demo ASR):", e)
 

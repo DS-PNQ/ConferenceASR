@@ -33,6 +33,7 @@ import numpy as np
 
 from .diarizer import rms_dbfs
 from .langid import detect as detect_lang
+from .itn import keep_emails, mt_form, written_form
 from .zipformer_engine import TAIL_SECONDS
 
 log = logging.getLogger("conf.stream")
@@ -68,6 +69,7 @@ class StreamingSession:
         # many queued finals: display language only; past 2x: skip MT.
         self.max_backlog = int(cfg.get("mt_max_backlog", 4))
         self._idle = 0.0  # silence (s) with no segment open
+        self._preroll: np.ndarray | None = None  # last idle frame, joins the next segment
 
         self.targets: list[str] = list(cfg.get("default_targets", ["en", "zh"]))
         self.src_lang = None
@@ -113,7 +115,7 @@ class StreamingSession:
         self._rec = self.asr._rec
         if self._rec is False or self._rec is None:
             raise RuntimeError("ASR unavailable for streaming")
-        self._stream = self.asr.new_stream(self.terms)
+        self._stream = self.asr.new_stream(self.terms, self.src_lang)
         if callable(getattr(self.diarizer, "push", None)):
             self.diarizer.ensure_loaded()  # streaming diarizer: up before the first frame
         if self.vad is not None:
@@ -236,6 +238,16 @@ class StreamingSession:
             self._seg_speaker = dia.get("speaker", "SPEAKER_01")
             self._seg_s0 = off
             self._seg_id = next(self._ids)
+            # pre-roll: the gate often calls a word onset "silent" (MEASURED: "GOOD MOR"
+            # -17.8 dB, VAD mean 0.33), so the idle frame just before speech joins the segment
+            pre = self._preroll
+            if pre is not None:
+                self._seg_audio.append(pre)
+                self._seg_dur += pre.size / 16000.0
+                self._seg_start -= pre.size / 16000.0
+                if self._seg_s0 is not None:
+                    self._seg_s0 -= pre.size
+        self._preroll = x.copy() if self._seg_start is None and silent else None
         if self._seg_start is None:
             self._idle = self._idle + dur if silent else 0.0
         else:
@@ -276,6 +288,12 @@ class StreamingSession:
             # the next segment and the recognizer state stays short.
             self._fresh_stream()
             self._idle = 0.0
+            try:  # the new stream keeps this frame: it may hold the next word's onset
+                self._stream.accept_waveform(16000, np.clip(x, -1.0, 1.0))
+                if self._stream_s0 is not None:
+                    self._stream_s0 -= x.size
+            except Exception as e:
+                log.warning("stream pre-roll failed: %s", e)
         t_end = time.perf_counter()
         if t_end - t0 > 2 * dur:  # slower than realtime: say which stage
             log.warning("slow frame %.2fs: diar+vad %.2f decode %.2f finalize/partial %.2f",
@@ -351,6 +369,12 @@ class StreamingSession:
             text = self._rec.get_result(self._stream).strip()
         except Exception:
             return
+        # Same snaps as the final (Glossary, lexicon), so the caption and the SSBD
+        # drafts see the fixed words; the last word may still be growing: left raw.
+        head, _, last = text.rpartition(" ")
+        if head:
+            text = f"{self.asr.correct(head, self.terms)} {last}"
+        text = written_form(text)  # ITN on the caption too (OnSpeak47 feed.setCaption)
         if text and text != self._last_partial:
             self._last_partial = text
             # Text goes out IMMEDIATELY (realtime ASR) with the latest live
@@ -381,18 +405,20 @@ class StreamingSession:
                               "context": context, "terms": dict(self.terms) if self.terms else None})
 
     def _translate(self, text, tgt, src, context, terms, draft=None, stop=None) -> str:
-        """SSBD off `draft` when there is one, plain otherwise. lower(): the ASR
-        emits ALL-CAPS English, which Hy-MT translates worse. MEASURED: history
-        attached to 1-4 word sources makes Hy-MT translate the history instead."""
+        """SSBD off `draft` when there is one, plain otherwise. mt_form: Zipformer's
+        ALL-CAPS English lowercased (Hy-MT translates it worse), then OnSpeak47's vi/zh
+        MT rewrites. MEASURED: history attached to 1-4 word sources makes Hy-MT
+        translate the history instead."""
+        text = mt_form(text, src, context[-1] if context else "")
         if len(_UNIT.findall(text)) < 5:
             context = None
         kw = {"stop": stop} if stop else {}
         ssbd = getattr(self.mt, "translate_ssbd", None)
         if draft and callable(ssbd):
             with self.mt._lock:
-                return ssbd(text.lower(), draft, tgt=tgt, src=src,
+                return ssbd(text, draft, tgt=tgt, src=src,
                             context=context, terms=terms, **kw)["text"]
-        return self.mt.translate(text.lower(), tgt=tgt, src=src,
+        return self.mt.translate(text, tgt=tgt, src=src,
                                  context=context, terms=terms, **kw)
 
     def _run_retr_job(self, job: dict):
@@ -447,9 +473,9 @@ class StreamingSession:
                 # streaming ASR ran on raw audio — re-decode the enhanced
                 # segment one-shot so the final text matches what was heard
                 try:
-                    s2 = self.asr.new_stream(self.terms)
+                    s2 = self.asr.new_stream(self.terms, self.src_lang)
                     s2.accept_waveform(16000, np.clip(seg, -1.0, 1.0))
-                    s2.accept_waveform(16000, np.zeros(int(16000 * 0.4), dtype=np.float32))
+                    s2.accept_waveform(16000, np.zeros(int(16000 * TAIL_SECONDS), dtype=np.float32))
                     s2.input_finished()
                     while self._rec.is_ready(s2):
                         self._rec.decode_stream(s2)
@@ -476,7 +502,9 @@ class StreamingSession:
         if not text:
             self._discard_segment()
             return
-        text = self.asr.correct(text, self.terms)
+        # ITN (OnSpeak47 ScriptLid.writtenForm): spoken emails, phone/digit runs, amounts,
+        # dates, times to written form, for the row and for MT
+        text = written_form(self.asr.correct(text, self.terms))
         t_asr = time.time()
         if t_asr - t_start > 3:
             log.warning("slow finalize ASR: %.1fs for %.1fs audio", t_asr - t_start, seg.size / 16000)
@@ -623,7 +651,8 @@ class StreamingSession:
         if "base_total" not in job:
             job["base_total"] = base.get("timings", {}).get("total_ms", 0)
         merged = dict(base.get("translations", {}))  # LID copies, fixed
-        merged.update(translations)
+        # Hy-MT rewrites addresses ("anderson.one@" -> "Anderson_one@"): the source's win
+        merged.update({k: keep_emails(base.get("text", ""), v) for k, v in translations.items()})
         timings = dict(base.get("timings", {}))
         timings["mt_ms"] = int((t_mt - job["t_mt_start"]) * 1000)
         timings["total_ms"] = job["base_total"] + timings["mt_ms"]
@@ -646,6 +675,7 @@ class StreamingSession:
             if bool(self.cfg.get("mt_batch", False)):
                 parts: dict[str, list[str]] = {}
                 seqs: dict[str, int] = {}
+                text = mt_form(text, src, context[-1] if context else "")
                 for tgt, delta in self.mt.translate_targets_stream(
                         text, job["targets"], src=src,
                         context=context, terms=terms):
@@ -679,7 +709,7 @@ class StreamingSession:
     def _fresh_stream(self):
         self._stream_s0 = self._pos_end if self._live_diar else None
         try:
-            self._stream = self.asr.new_stream(self.terms)
+            self._stream = self.asr.new_stream(self.terms, self.src_lang)
         except Exception as e:
             log.warning("stream reset failed: %s", e)
 

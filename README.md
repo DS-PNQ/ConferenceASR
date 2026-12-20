@@ -3,10 +3,10 @@
 Record a conference in **Vietnamese · English · Chinese** and watch it appear on screen
 like a chat app: speaker-labelled bubbles, live transcription, side-by-side translations.
 
-Two frontends, one Python inference backend (`run.py`: Zipformer ASR, Hy-MT2 FP8 MT,
+Two frontends, one Python inference backend (`run.py`: Cohere Transcribe ASR, Hy-MT3 FP8 MT,
 streaming Nemotron diarization, DeepFilterNet hook):
 
-- **Electron + TypeScript app** (`electron/`, primary): `npm run build && npx electron .`.
+- **GPUI app** (`gpui-ui/`, primary, Rust GPU UI): `cd gpui-ui; cargo run --release`. `electron/` is the old client, kept for reference.
   Finds `run.py`, picks CUDA/CPU itself, streams mic over `/ws/live` with live
   partials and token-streamed finals. `npm run dist` builds a Windows installer.
 - **C# desktop app** (`csharp/ConfLive`): native WPF window, same protocol.
@@ -21,7 +21,7 @@ flowchart TD
     A["Mic or system audio<br/>16 kHz PCM16, 0.5 s frames"] --> B["/ws/live → StreamingSession.feed"]
     B --> D["Diarizer (Nemotron sidecar)<br/>speaker label per frame"]
     B --> V["Silero VAD + energy gate<br/>speech / silence"]
-    B --> R["Zipformer streaming ASR<br/>(sherpa-onnx, CPU int8)"]
+    B --> R["Cohere Transcribe 2.0 ASR<br/>(GPU sidecar, re-decode partials)"]
     R -->|text changed| P["partial event<br/>live caption, never waits on MT"]
     V --> E{"Endpoint?<br/>pause or max segment"}
     R --> E
@@ -30,7 +30,7 @@ flowchart TD
     F1 --> F2["Final text + lexicon snap + Glossary"]
     F2 --> F3["Speaker turn + language ID"]
     F3 --> U["utterance event (pending)<br/>ASR text shown now"]
-    F3 --> M["MT queue: Hy-MT2 FP8<br/>display language first, then the others"]
+    F3 --> M["MT queue: Hy-MT3 FP8<br/>display language first, then the others"]
     M -->|tok events| T["Translations stream into the same row"]
     T --> U2["utterance event (done)"]
 ```
@@ -39,7 +39,7 @@ flowchart TD
 | --- | --- | --- |
 | Live | `/ws/live` | The pipeline above: partials, speaker rows, token-streamed translations |
 | Upload | `POST /api/transcribe` | Whole-file denoise → fixed chunks → ASR → diarize → MT |
-| Translate tab | `POST /api/translate` | Long text, chunked, same Hy-MT2 engine, Glossary applied |
+| Translate tab | `POST /api/translate` | Long text, chunked, same Hy-MT3 engine, Glossary applied |
 | OCR | `POST /api/ocr` | PP-OCR blocks (VietOCR for Vietnamese) or PaddleOCR-VL, optional MT |
 | Listen | `POST /api/tts` | Offline Piper voice per language, OS voice as fallback |
 
@@ -63,20 +63,20 @@ only (0 VRAM), ~100–140 MB RAM each while in use, dropped after `tts_idle_unlo
 
 ## Listen voices (offline TTS)
 
-`python scripts/get_tts.py` puts one sherpa-onnx Piper VITS int8 voice per language in
-`models/tts/` (sherpa-onnx is already the ASR runtime, so no new package). Chosen as the
-lightest that still read back through our own Zipformer ASR (i7-13620H, 2 threads):
+`python scripts/get_tts.py [piper_tts_rev6.zip]` installs the OnSpeak47 phone app's Piper pack
+(rev6, 199 MB, SHA-256 checked; a local copy of the zip skips the download) into `models/tts/`:
+shared `piper/espeak-ng-data` + `piper_vi`, `piper_en`, `piper_zh` (sherpa-onnx VITS, fp32, CPU).
+`app/tts_engine.py` runs them the way OnSpeak47's `PiperBackend` does:
 
-| Lang | Voice | Download | Load | RAM | RTF | ASR read-back |
-| --- | --- | --- | --- | --- | --- | --- |
-| vi | `vi_VN-vais1000-medium-int8` (CC BY 4.0) | 21.6 MB | 1.2 s | +119 MB | 0.15 | near-verbatim (sau→sáu) |
-| en | `en_US-ljspeech-medium-int8` (public domain) | 21.1 MB | 1.8 s | +142 MB | 0.17 | near-verbatim (one phoneme) |
-| zh | `zh_CN-chaowen-medium-int8` (CC0) | 14.0 MB | 1.4 s | +99 MB | 0.16 | verbatim |
+| Lang | Voice | Front-end | ASR read-back (Zipformer v4) |
+| --- | --- | --- | --- |
+| vi | NGHI-TTS `duyoryx3175` | digits spelled out (`25` → hai mươi lăm, `32%` → ba mươi hai phần trăm); speed 0.832, then +1 semitone (resample 2^(1/12), same length) | numbers exact; `phần trăm` dropped by the ASR mid-sentence, read back exactly alone |
+| en | `en_US-libritts_r-medium`, speaker 0 | as is | verbatim |
+| zh | `zh_CN-chaowen-medium` | lexicon + rule FSTs; digits → hanzi (`15` → 十五, `2026年` → 二零二六年, `32%` → 百分之三十二) | verbatim |
 
-Also measured: `vivos-x_low-int8` (14.7 MB, vi) is smaller but trained on noisy ASR data;
-`25hours_single-low` (vi) has no stated licence; `lessac-medium` (en) reads as well but its
-licence is research-only; `kitten-nano-en` (26.6 MB) needs a second model type for no gain;
-`xiao_ya` (zh) is non-commercial. Windows ships only English OS voices (David/Zira/Mark), so
+MEASURED 2026-12-19, i7-13620H, 2 threads, first call incl. load: vi 1.35 s for 3.5 s audio,
+en 0.8 s / 2.3 s, zh 1.17 s / 5.3 s. The vi/en voices are fine-tuned lineages: check their
+licences before commercial use. Windows ships only English OS voices (David/Zira/Mark), so
 OS speech alone can't cover vi/zh — it's the fallback for other languages only.
 Same-language "translations" are raw UPPERCASE ASR text; they are lowercased before synthesis
 (espeak would spell them out). sherpa logs `Skip unknown phonemes` for Vietnamese tone digits
@@ -131,8 +131,9 @@ Same-language "translations" are raw UPPERCASE ASR text; they are lowercased bef
 | Module | Model (default) | Source |
 |---|---|---|
 | Denoise | `DeepFilterNet3` (auto-download, Python 3.11 runtime) | https://github.com/Rikorose/DeepFilterNet |
-| ASR | Zipformer zh-en-vi ONNX, stage 2e (CPU int8 partials) | https://huggingface.co/lmcu000/sherpa-onnx-streaming-zipformer-zh-en-vi-2e |
-| Translation | `tencent/Hy-MT2-1.8B-FP8` (compressed-tensors, CUDA) | https://huggingface.co/collections/tencent/hy-mt2 |
+| ASR | Cohere Transcribe 2.0 nano (vi/en/zh code-switch fine-tune, local), GPU sidecar under its own venv (transformers ≥ 5.27) | https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano |
+| ASR (alternative, `asr_engine: zipformer`) | Zipformer zh-en-vi streaming v4 ONNX, 0.8 s chunk (CPU int8 partials) | https://huggingface.co/lmcu000/zipformer-streaming-zh-en-vi-v4 |
+| Translation | `tencent/Hy-MT3-1.8B-FP8` (compressed-tensors, CUDA; Hy-MT2 architecture + tokenizer) | https://huggingface.co/tencent/Hy-MT3-1.8B-FP8 |
 | Diarization | `nvidia/Nemotron-3-Diarization` streaming, 0.32 s, local + offline (→ NeMo Titanet → volume fallback chain) | https://huggingface.co/nvidia/Nemotron-3-Diarization |
 
 UI is a native desktop window in a macOS style (system font, Apple system colours,
@@ -147,7 +148,7 @@ token-streamed translations, speaker colours, a Voice Memos-style recorder, and
 Install **Python 3.11** (needed for DeepFilterNet denoise) and **Node.js LTS**, then
 double-click **`ConfLive.bat`**. The first run creates `.venv`, installs torch (CUDA if
 `nvidia-smi` exists, else CPU) + requirements + deepfilternet, downloads the models
-(ASR → `models/zipformer-2e`, Hy-MT2, DeepFilterNet3, Nemotron diarizer →
+(ASR → `models/zipformer-v4/onnx`, Hy-MT3, DeepFilterNet3, Nemotron diarizer →
 `models/nemotron-3-diarization`, Titanet), installs the diarizer's `..\diardeps`, builds the UI and opens
 the app. Later runs just launch. A failed step is retried on the next run.
 
@@ -190,15 +191,25 @@ pip install "nemo_toolkit[asr]"                                   # Titanet: dia
 
 ## 2. Run (desktop app)
 
-### Electron + TypeScript app (current primary GUI)
+### GPUI app (current primary GUI)
+
+Native Rust window on [GPUI](https://www.gpui.rs) (Zed's GPU UI framework, DirectX 11 on Windows, Mica window
+material), laid out after the
+Figma file *ConferenceASR-redesign* (light/dark tokens; targets ≥ 32 px, 3 px focus ring; at most four
+blurred layers). Motion follows the OnSpeak47 phone app: 200 ms entrances with an 8 px rise and 30 ms row
+stagger, 240 ms ease-in-out moves (switch knobs), fades for pages and arriving translations, the record
+button tweening to red, no bounce. Settings › Animations turns it all off.
 
 ```powershell
-cd electron
-npm install        # once: electron + typescript + electron-builder
-npm run build      # builds React UI (ui/) + tsc -> dist/
-npx electron .     # launches; finds run.py, picks CUDA/CPU, opens the window
-npm run dist       # Windows NSIS installer (needs electron-builder downloads)
+$env:GPUI_SHADERS_DIR="$PWD\gpui-ui\shaders"   # precompiled shaders: no Windows SDK needed
+cd gpui-ui
+cargo run --release      # finds run.py, picks CUDA/CPU, starts the backend, opens the window
+cargo test               # client contract + audio checks
+conflive --scene live    # demo scenes without a backend (--list-scenes)
 ```
+
+Needs Rust (GNU or MSVC toolchain). `ConfLive.bat` launches `gpui-ui\target\release\conflive.exe`
+and builds it when missing. GPUI has no backdrop blur: the window uses Mica, sidebar and cards are translucent fills. The old Electron client (`electron/`) still builds with `npm run build`.
 
 The window follows macOS design (Liquid Glass only on the navigation layer: sidebar,
 toolbar, floating controls; content on solid surfaces): glass sidebar (Live Session /
@@ -259,13 +270,13 @@ In the window (React redesign: Live session / Library / Glossary / Translate + S
   clock**, so sentences are never cut mid-word.
 - **⇪ Upload**: any recording streams through the same endpointing pipeline.
 - **Translate view**: dual cards with source/target language tabs,
-  swap button, Enter-to-translate, Listen and Copy — same Hy-MT2 engine, glossary
+  swap button, Enter-to-translate, Listen and Copy — same Hy-MT3 engine, glossary
   applied. Glossary terms are injected original + UPPER + lower with a MUST
   instruction, because our ASR emits UPPERCASE English while users type
   lowercase (verified: `standup → 站会` lands on `STANDUP` input).
 - Settings: mic picker (hot-swappable mid-session; its last entry, **System audio**,
-  transcribes what the computer plays — online meetings, videos — via Electron's
-  Windows loopback capture), source language, **target
+  transcribes what the computer plays — online meetings, videos — via WASAPI
+  loopback capture), source language, **target
   chooser (vi/en/zh)** for what gets translated, noise-reduction switch, diarizer
   switch (nemotron/pyannote/nemo/volume), dev latency readout (on by default), installed
   voices, live memory readout (RAM of backend + sidecars, GPU), model status + reload.
@@ -280,15 +291,18 @@ No weights / no GPU? The backend boots in clearly-labelled **demo mode**
 
 ```yaml
 device: auto            # auto | cuda | cpu   (env DEVICE overrides, affects MT)
-asr_model: D:/CONFERENCE ASR/zipformer zh-en-vi onnx phaseB 2e  # local ONNX dir (any phaseB tag)
+asr_engine: cohere      # cohere | zipformer (env ASR_ENGINE)
+asr_cohere_model: D:/qwenasr/cohere/real_zip/cohere-transcribe-2.0-nano-cs
+asr_cohere_python: D:/qwenasr/cohere/venv/Scripts/python.exe   # a venv with transformers >= 5.27
+asr_model: D:/CONFERENCE ASR/zipformer-streaming-zh-en-vi-v4/onnx  # local ONNX dir (any <part>-<tag>.onnx set)
 asr_provider: cpu       # sherpa-onnx wheels are CPU-only
 asr_quant: auto         # auto = int8 on cpu (fp32: same accuracy on 342 s of real zh/en audio, 1.55x slower, +146 MB)
 asr_threads: 4
 asr_hotwords_score: 3.0 # Glossary terms bias the recognizer (beam search); 0 = off. 3.0 measured best on real audio
-asr_glossary_cutoff: 0.75 # finals: an out-of-lexicon word this close to a Glossary word becomes it (MACON -> MACAN)
-asr_lexicon: models/lexicon/words.txt  # scripts/get_lexicon.py: Tatoeba spell-snap of misheard en/vi words in finals
+asr_glossary_cutoff: 0.75 # partials + finals: an out-of-lexicon word this close to a Glossary word becomes it (MACON -> MACAN)
+asr_lexicon: models/lexicon/words.txt  # scripts/get_lexicon.py: Tatoeba spell-snap of misheard en/vi words in partials + finals
 asr_lexicon_cutoff: 0.85  # similarity needed to snap; lower fixes more but also bends names/jargon
-mt_model: tencent/Hy-MT2-1.8B-FP8
+mt_model: tencent/Hy-MT3-1.8B-FP8   # Hy-MT2-1.8B-FP8 still works (same architecture)
 mt_max_new_tokens: 256
 mt_do_sample: false     # greedy decode = fastest
 mt_use_cache: true      # passed through; this custom modeling largely ignores it
@@ -445,8 +459,17 @@ so an in-flight session finishes on the Titanet/volume fallback).
   same-language: no reliable win**, so OFF by default. It auto-fires for
   `src==tgt` or ASCII→English where drafts can only help. A dedicated drafter
   model would be needed for real speculative gains; none exists in Hy-MT2.
-- **LID skip** (`app/langid.py`, lingua EN/VI/ZH, 8/8 test, ms-level): targets
-  matching the detected source are copies, not generates — Vietnamese speech
+- **ITN** (`app/itn.py`, the OnSpeak47 phone app's `written_form`): "pos at gmail dot com" → `pos@gmail.com`,
+  "không chín không ba…" → `0903…`, "hai trăm năm mươi nghìn đồng" → `250.000 đồng`, "百分之十二" → `12%`,
+  on captions, rows and the MT input; translations keep the source's email addresses.
+- **Korean and Japanese** (Cohere ASR only): Hangul rows are `ko`, rows with kana `ja`; they translate into the
+  targets like any other row. Settings › Spoken language can pin 한국어 / 日本語. They are also targets: Settings ›
+  Translate into (off by default: each target is one more MT pass per sentence), the top-bar display picker (picking
+  one turns its target on), Translate and OCR. Hy-MT3 into ko/ja: 0.26-0.55 s per sentence, as vi. No Listen voice.
+- **LID skip** (`app/langid.py`: zh is characters, Vietnamese letters mark vi; Zipformer writes en UPPERCASE,
+  Cohere normal case, where plain ASCII words follow the row's share of marked Vietnamese words): the target matching a row's majority language is a copy, not a generate.
+  English terms in vi/zh speech stay in the copy; a row mixing in a script its reader can't read
+  (`THE 测试 BEFORE NEXT MONTH`, Vietnamese inside Chinese) is translated into every target — Vietnamese speech
   with vi/en/zh targets went 3 MT calls → 2. Entry `src_lang` shows the real
   code instead of `auto`.
 - **Background partial translation**: debounced re-translation runs on a
@@ -462,7 +485,7 @@ python -m app.tts_engine          # each installed voice synthesizes; a missing 
 python scripts/bench_latency.py   # backend up: speech end -> final text / all translations (measured: 0.69 s / 1.15 s median)
 ```
 
-## 8. Backend API (serves Electron + C#)
+## 8. Backend API (serves the GPUI app, Electron + C#)
 
 - `POST /api/transcribe` (multipart `file`, `targets=en,zh`, `src_lang=auto`, `denoise=auto|true|false`, `terms={json}`)
 - `POST /api/translate` (`{text, targets[], src, terms?}`) — text translation
@@ -484,7 +507,7 @@ python scripts/bench_latency.py   # backend up: speech end -> final text / all t
 - Glossary `terms` (`{source: target}`) ride Hy-MT2's documented terminology
   block; verified steering output (e.g. forced `光子引擎`). Both sides of each pair also bias
   the recognizer (sherpa-onnx hotwords, `asr_hotwords_score`) on live streams and uploads.
-  With `python scripts/get_lexicon.py` run once, final transcripts also snap misheard English/Vietnamese
+  With `python scripts/get_lexicon.py` run once, live captions and final transcripts also snap misheard English/Vietnamese
   words that are not in a Tatoeba word list to the closest frequent one (`asr_lexicon`). A near miss of a
   Glossary word (MACON for Macan) snaps to the Glossary spelling first (`asr_glossary_cutoff`), so add names
   and jargon there. Glossary edits during a live session apply from the next segment.
@@ -493,21 +516,19 @@ python scripts/bench_latency.py   # backend up: speech end -> final text / all t
 
 ```
 config.yaml  run.py  requirements.txt
-app/engines.py  app/device.py  app/zipformer_engine.py  app/mt_engine.py
+app/engines.py  app/device.py  app/cohere_engine.py  app/cohere_sidecar.py  app/zipformer_engine.py  app/mt_engine.py
 app/diarizer.py  app/nemotron_sidecar.py  app/enhancer.py  app/audio_io.py  app/pipeline.py
 app/streaming.py  app/main.py
 electron/package.json  electron/tsconfig.json
 electron/src/main.ts  electron/src/preload.ts
 electron/build/icon.svg (app icon source; `python scripts/make_icon.py` → icon.png/.ico)
-electron/ui/ (React+Vite+Tailwind redesign, wired live: src/App.tsx, src/api.ts)
+electron/ui/ (React+Vite+Tailwind client, superseded by gpui-ui/)
+gpui-ui/Cargo.toml  gpui-ui/src/{main,api,backend,audio,theme,live,pages,ocr}.rs  gpui-ui/assets/fonts/  gpui-ui/shaders/
 csharp/ConfLive/*.csproj,*.xaml,*.cs  installer/ConfLive.iss + build.ps1
 scripts/download_models.py  scripts/get_vietocr.py  scripts/smoke_test.py  scripts/streaming_smoke.py
 app/ocr_engine.py (PP-OCR blocks + VietRec + PaddleOCR-VL)  models/vietocr-s2s/ (optional)
-app/tts_engine.py (Piper voices, CPU)  scripts/get_tts.py  models/tts/{vi,en,zh}/ (optional)
+app/tts_engine.py (Piper voices, CPU)  scripts/get_tts.py  models/tts/{piper,piper_vi,piper_en,piper_zh}/ (optional)
 scripts/get_lexicon.py (Tatoeba en+vi words)  models/lexicon/words.txt (optional, ASR spell-snap)
 checkpoints/ (source snapshots, see checkpoints/WORKLOG.md)
 ```
 
-> Agents: this repo's `AGENTS.md` (imported by `CLAUDE.md`) maps every file, the
-> pipeline, the WS contract and the update rules. The workspace-root `AGENTS.md`
-> is an unrelated Apple design-review skill manual.
