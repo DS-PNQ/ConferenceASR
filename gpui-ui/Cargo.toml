@@ -1,0 +1,25 @@
+[package]
+name = "conflive"
+version = "2.0.0"
+edition = "2024"
+description = "ConfLive desktop client (GPUI) over the Python backend"
+
+[dependencies]
+gpui = "=0.3.0"
+gpui_platform = "0.3"
+gpui-component = "1.0"
+async-channel = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+ureq = { version = "3", features = ["json"] }
+tungstenite = "0.27"
+base64 = "0.22"
+cpal = "0.16"
+image = { version = "0.25", default-features = false }
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+
+[build-dependencies]
+embed-resource = "3"
+
+[profile.dev.package."*"]
+opt-level = 2

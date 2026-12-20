@@ -1,0 +1,68 @@
+# Core server (FastAPI inference API for the Electron/C# clients)
+fastapi>=0.110
+uvicorn[standard]>=0.29
+python-multipart>=0.0.9
+pyyaml>=6.0
+numpy>=1.26
+soundfile>=0.12
+
+# Torch: install the CUDA build for your RTX 4060 (CUDA 12.x), e.g.:
+#   pip install torch --index-url https://download.pytorch.org/whl/cu126
+# CPU-only fallback works too (slower): pip install torch --index-url https://download.pytorch.org/whl/cpu
+torch>=2.3
+transformers>=4.57,<4.58   # 5.x breaks the FP8 compiled decode (StaticCache API) -> bf16/fp16 MT crash
+accelerate>=0.33
+safetensors>=0.4
+huggingface_hub>=0.34,<1  # transformers 4.57 needs <1
+datasets<5                # 5.x (pulled by NeMo) needs huggingface_hub>=1.31
+
+# ASR: local Zipformer zh-en-vi ONNX via sherpa-onnx (CPU int8, ~15x realtime)
+sherpa-onnx>=1.11,<2  # 2.x dropped espeak-ng: Piper en/vi voices (Listen) stop speaking
+
+# GPU finals: drive the same ONNX files with ORT CUDA directly
+# (app/cuda_zipformer.py, byte-identical protocol, ~9x realtime steady).
+# Pin 1.22.x: built for CUDA 12 like torch's vendored libs (1.30 wants CUDA 13).
+# The driver imports torch FIRST so its bundled CUDA DLLs preload; without
+# that ordering even a good install falls back to CPU. Missing = CPU finals.
+onnxruntime-gpu~=1.22
+
+# MT: Hy-MT2 FP8 needs compressed-tensors (CUDA). Falls back gracefully if missing.
+compressed-tensors>=0.18
+
+# Quantized KV cache for long conversations (mt_kvquant). Optional; off = plain cache.
+optimum-quanto>=0.2
+
+# Voice suppression before ASR (DeepFilterNet3 full-band denoiser).
+# Needs torchaudio alongside torch, e.g.:
+#   pip install torch torchaudio --index-url https://download.pytorch.org/whl/cu126
+# NOTE: deepfilterlib ships prebuilt wheels for Python 3.8-3.11 ONLY.
+# On 3.12 `pip install deepfilternet` needs a Rust toolchain, so it stays
+# commented here (it would break `pip install -r`). For real denoising, use
+# the Python 3.11 venv and: pip install deepfilternet torchaudio
+# (models auto-download on first warmup). Missing = pass-through mode.
+# deepfilternet>=0.5
+
+# Speaker diarization: Nemotron-3-Diarization streaming (default) runs in a
+# sidecar with transformers 5.19 from ../diardeps, NOT this file (Hy-MT keeps
+# transformers 4.x here):
+#   pip install --no-deps --target ..\diardeps "transformers==5.19.0" "huggingface_hub>=1.31,<2" "tokenizers>=0.23.1,<0.24"
+# NeMo Titanet is its fallback (and diarizer: nemo); pyannote is selectable.
+# pyannote weights are license-gated: accept once at https://hf.co/pyannote/embedding.
+pyannote.audio>=4.0
+nemo_toolkit[asr]>=3.0
+
+# Spectral-gate denoise (denoise_mode: gate, the default) — missing = pass-through.
+scipy>=1.10
+
+# OCR tab: PP-OCR blocks via rapidocr_onnxruntime, PDFs via PyMuPDF.
+# rapidocr itself is installed with --no-deps (ConfLive.bat): its `onnxruntime`
+# requirement would overwrite onnxruntime-gpu. These are its other deps.
+pymupdf>=1.24
+pillow>=10.0
+opencv-python>=4.8
+pyclipper>=1.3
+shapely>=2.0
+
+# Neural voice activity gate (Silero VAD, CUDA/CPU, ~2 MB). Fail-open
+# (energy-only endpointing) when missing.
+silero-vad>=5.0

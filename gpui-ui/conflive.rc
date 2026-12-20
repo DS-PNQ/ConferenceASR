@@ -1,0 +1,2 @@
+// Icon 1 = window/taskbar icon (gpui_platform_windows loads resource 1) and the exe's icon
+1 ICON "assets/conflive.ico"
